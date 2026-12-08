@@ -1,0 +1,116 @@
+name: Build and Publish TE Launcher Release APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Locate project ZIP
+        id: zip
+        shell: bash
+        run: |
+          ZIP_FILE=$(find . -maxdepth 2 -type f -iname '*TE-Launcher-Sprint1-FIXED*.zip' -print -quit)
+          if [ -z "$ZIP_FILE" ]; then
+            echo 'Project ZIP TE-Launcher-Sprint1-FIXED.zip tidak ditemukan di root repository.'
+            exit 1
+          fi
+          echo "file=$ZIP_FILE" >> "$GITHUB_OUTPUT"
+
+      - name: Extract Android project
+        run: |
+          mkdir -p extracted
+          unzip -q "${{ steps.zip.outputs.file }}" -d extracted
+
+      - name: Locate Gradle project
+        id: project
+        shell: bash
+        run: |
+          SETTINGS=$(find extracted \( -name settings.gradle.kts -o -name settings.gradle \) -print -quit)
+          if [ -z "$SETTINGS" ]; then
+            echo 'settings.gradle(.kts) tidak ditemukan.'
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$SETTINGS")
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Check release signing secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_B64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "Secret $name belum diatur. Ikuti README bagian GitHub Secrets."
+              exit 1
+            fi
+          done
+
+      - name: Prepare signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/te-launcher-release.jks"
+          test -s "$RUNNER_TEMP/te-launcher-release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/te-launcher-release.jks" >> "$GITHUB_ENV"
+          echo "ANDROID_KEYSTORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "ANDROID_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build signed release APK
+        run: gradle --no-daemon -p "${{ steps.project.outputs.dir }}" assembleRelease
+
+      - name: Verify release APK
+        id: apk
+        shell: bash
+        run: |
+          APK="${{ steps.project.outputs.dir }}/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          echo "path=$APK" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK"
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TE-Launcher-release-APK
+          path: ${{ steps.apk.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-build-${{ github.run_number }}
+          name: TE Launcher v0.1.0 (Build ${{ github.run_number }})
+          body: |
+            Signed release APK for TE Launcher.
+            Install the APK on a compatible Android device.
+            This is a release-signed build, not a debug build.
+          files: ${{ steps.apk.outputs.path }}
+          make_latest: true
+          fail_on_unmatched_files: true
